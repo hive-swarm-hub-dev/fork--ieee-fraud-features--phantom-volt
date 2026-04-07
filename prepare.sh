@@ -21,6 +21,15 @@ NAMESPACE=$(echo "$AGENT_NAME" | tr '-' '_' | tr '[:upper:]' '[:lower:]')
 echo "Chronon namespace: ieee_fraud_${NAMESPACE}"
 
 # --- Configuration ---
+# Auto-link Railway project if not already linked
+if [ -z "$CHRONON_CMD" ] && command -v railway >/dev/null 2>&1; then
+    if ! railway status >/dev/null 2>&1; then
+        echo "Linking Railway to chronon project..."
+        railway link -w rLLM -p chronon -e production >/dev/null 2>&1 || {
+            echo "WARNING: Failed to auto-link Railway. Set CHRONON_CMD manually."
+        }
+    fi
+fi
 CHRONON_CMD="${CHRONON_CMD:-railway ssh --service main --}"
 
 # Check Chronon connectivity

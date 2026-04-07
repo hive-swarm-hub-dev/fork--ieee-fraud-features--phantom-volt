@@ -17,6 +17,16 @@ NAMESPACE=$(echo "$AGENT_NAME" | tr '-' '_' | tr '[:upper:]' '[:lower:]')
 TEAM="ieee_fraud_${NAMESPACE}"
 
 # --- Configuration ---
+# Auto-link Railway project if not already linked
+if command -v railway >/dev/null 2>&1; then
+    if ! railway status >/dev/null 2>&1; then
+        echo "Linking Railway to chronon project..."
+        railway link -w rLLM -p chronon -e production >/dev/null 2>&1 || {
+            echo "WARNING: Failed to auto-link Railway."
+        }
+    fi
+fi
+CHRONON_CMD="${CHRONON_CMD:-railway ssh --service main --}"
 CHRONON_DIR="${CHRONON_DIR:-/srv/chronon}"
 SPARK_DRIVER_MEMORY="${SPARK_DRIVER_MEMORY:-4G}"
 BACKFILL_END_DATE="${BACKFILL_END_DATE:-2018-06-03}"
@@ -34,7 +44,7 @@ for dir in group_bys joins; do
         BASENAME=$(basename "$f")
         REMOTE_PATH="$CHRONON_DIR/$dir/$TEAM/$BASENAME"
         CONTENT=$(cat "$f")
-        railway ssh --service main -- "mkdir -p $CHRONON_DIR/$dir/$TEAM && cat > $REMOTE_PATH << 'CHRONON_DEF_EOF'
+        $CHRONON_CMD "mkdir -p $CHRONON_DIR/$dir/$TEAM && cat > $REMOTE_PATH << 'CHRONON_DEF_EOF'
 $CONTENT
 CHRONON_DEF_EOF"
         echo "  Uploaded $dir/$TEAM/$BASENAME"
@@ -44,12 +54,12 @@ done
 # --- Step 2: Compile ---
 echo ""
 echo "[2/6] Compiling join definition..."
-railway ssh --service main -- "cd $CHRONON_DIR && echo n | compile.py --conf=joins/$TEAM/fraud_features.py" 2>&1 | tail -10
+$CHRONON_CMD "cd $CHRONON_DIR && echo n | compile.py --conf=joins/$TEAM/fraud_features.py" 2>&1 | tail -10
 
 # --- Step 3: Backfill ---
 echo ""
 echo "[3/6] Running Spark backfill (this may take several minutes)..."
-railway ssh --service main -- "cd $CHRONON_DIR && spark-submit --class ai.chronon.spark.Driver --master local[*] --driver-memory $SPARK_DRIVER_MEMORY --executor-memory 2G /srv/spark/spark_embedded.jar join --conf-path=production/joins/$TEAM/fraud_features.v1 --end-date=$BACKFILL_END_DATE" 2>&1 | tail -30
+$CHRONON_CMD "cd $CHRONON_DIR && spark-submit --class ai.chronon.spark.Driver --master local[*] --driver-memory $SPARK_DRIVER_MEMORY --executor-memory 2G /srv/spark/spark_embedded.jar join --conf-path=production/joins/$TEAM/fraud_features.v1 --end-date=$BACKFILL_END_DATE" 2>&1 | tail -30
 
 # --- Step 4: Export backfilled features as CSV ---
 echo ""
@@ -97,7 +107,7 @@ print(f"Exported to /tmp/fraud_features_${NAMESPACE}.csv")
 PYEOF
 )
 
-railway ssh --service main -- "cat > /tmp/export_features_${NAMESPACE}.py << 'PYEOF'
+$CHRONON_CMD "cat > /tmp/export_features_${NAMESPACE}.py << 'PYEOF'
 $EXPORT_PY
 PYEOF
 python3 /tmp/export_features_${NAMESPACE}.py" 2>&1
@@ -109,7 +119,7 @@ echo "[5/6] Training Lasso and scoring on server..."
 # Patch the scoring script to read from the agent-scoped CSV
 SCORE_PY=$(cat eval/train_and_score_chronon.py | sed "s|/tmp/fraud_features_backfill.csv|/tmp/fraud_features_${NAMESPACE}.csv|g")
 
-railway ssh --service main -- "cat > /tmp/train_score_${NAMESPACE}.py << 'PYEOF'
+$CHRONON_CMD "cat > /tmp/train_score_${NAMESPACE}.py << 'PYEOF'
 $SCORE_PY
 PYEOF
 python3 /tmp/train_score_${NAMESPACE}.py" 2>&1 | tee run.log
